@@ -1,0 +1,29 @@
+{
+ "name": "English Trainer",
+ "short_name": "English",
+ "description": "Englisch-Vokabeltrainer: Redewendungen, Phrasal Verbs, False Friends, IT und Büro, vegane Ernährung",
+ "start_url": "index.html",
+ "scope": "./",
+ "display": "standalone",
+ "background_color": "#1b2a41",
+ "theme_color": "#1b2a41",
+ "lang": "de",
+ "icons": [
+  {
+   "src": "icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "icon-maskable-512.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ]
+}
