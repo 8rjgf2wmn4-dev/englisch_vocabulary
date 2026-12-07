@@ -119,6 +119,7 @@ th{color:var(--mute);font-weight:400}
   <div class="seg" id="setAuto"></div>
   <div class="btns"><button id="testVoice">Stimme testen</button></div>
   <div class="small" id="voiceInfo"></div>
+  <div class="small">Kein Ton auf dem iPhone? Stumm-Modus ausschalten (Glocke im Kontrollzentrum). Er schaltet die Sprachausgabe von Web-Apps stumm, Videos aber nicht.</div>
   <h3>Lernstand sichern</h3>
   <div class="small">Der Lernstand liegt nur auf diesem Gerät. Exportiere ihn ab und zu, dann kannst du ihn nach einem Handywechsel wieder einspielen.</div>
   <div class="btns">
@@ -143,7 +144,7 @@ const DATA = {"v":1,"ch":["Redewendungen","Phrasal Verbs","False Friends","IT un
 (() => {
 'use strict';
 const $ = id => document.getElementById(id);
-const VERSION = '1.0';
+const VERSION = '1.1';
 const NS = 'en-trainer:';
 const st = {
   get(k, d) { try { const v = localStorage.getItem(NS + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -261,9 +262,13 @@ function undo() {
 /* ---------- Sprachausgabe ---------- */
 const synth = window.speechSynthesis;
 let voices = [];
+// Spaß- und Effektstimmen von Apple (Albert, Bubbles, Cellos …) aussortieren, auch mit deutschen Namen
+const FUN = /^(Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Deranged|Good News|Hysterical|Jester|Organ|Pipe Organ|Princess|Superstar|Trinoids|Whisper|Wobble|Zarvox|Schlechte Neuigkeiten|Gute Neuigkeiten|Glocken|Seifenblasen|Narr|Orgel|Flüstern|Hysterisch|Prinzessin)$/i;
+const isFun = v => FUN.test(v.name.trim()) || /speech\.synthesis\.voice\.(Albert|BadNews|Bahh|Bells|Boing|Bubbles|Cellos|Deranged|GoodNews|Hysterical|Organ|Princess|Trinoids|Whisper|Zarvox)/i.test(v.voiceURI || '');
 function loadVoices() {
   if (!synth) return;
-  voices = synth.getVoices().filter(v => /^en[-_]/i.test(v.lang));
+  voices = synth.getVoices().filter(v => /^en[-_]/i.test(v.lang) && !isFun(v))
+    .sort((a, b) => (b.name.startsWith('Samantha') - a.name.startsWith('Samantha')));
   const us = voices.filter(v => /^en[-_]US/i.test(v.lang)), other = voices.filter(v => !/^en[-_]US/i.test(v.lang));
   const sel = $('setVoice');
   sel.innerHTML = '<option value="">Automatisch (amerikanisch)</option>' +
@@ -275,7 +280,7 @@ function loadVoices() {
 function pickVoice() {
   if (S.voice) { const v = voices.find(v => v.voiceURI === S.voice); if (v) return v; }
   const us = voices.filter(v => /^en[-_]US/i.test(v.lang));
-  return us.find(v => v.localService) || us[0] || voices[0] || null;
+  return us.find(v => v.name.startsWith('Samantha')) || us.find(v => v.localService) || us[0] || voices[0] || null;
 }
 function speak(text) {
   if (!synth) { toast('Vorlesen wird von diesem Browser nicht unterstützt.'); return; }
