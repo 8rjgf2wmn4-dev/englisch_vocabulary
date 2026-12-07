@@ -63,9 +63,11 @@ main{flex:1;display:flex;flex-direction:column;padding:4px 14px 10px;min-height:
 .actions button{border-radius:14px;padding:16px 10px;font-weight:700;font-size:18px;color:#fff;min-height:58px}
 #reveal{grid-column:1/-1;background:#2f5d9a}
 #bad{background:var(--bad)}#ok{background:var(--ok)}
-.sub{display:flex;justify-content:space-between;align-items:center;color:#c9d3e3;font-size:14px;padding:8px 4px 0}
-.sub button{color:#c9d3e3;padding:6px 4px;text-decoration:underline;text-underline-offset:3px}
-.sub button:disabled{opacity:.35;text-decoration:none}
+.sub{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:8px;color:#c9d3e3;font-size:14px;padding:10px 0 0}
+.sub span{text-align:center}
+.sub button{color:var(--on);background:var(--btn);border-radius:12px;padding:0 16px;min-height:44px;font-size:16px;font-weight:700}
+.sub button:disabled{opacity:.35}
+.tag{font-weight:700}.tag.ok{color:var(--ok)}.tag.bad{color:var(--bad)}
 /* Einstellungen */
 dialog{border:0;border-radius:18px;padding:0;width:min(560px,94vw);max-height:88vh;background:var(--card);color:var(--ink);box-shadow:0 20px 60px #0008}
 dialog::backdrop{background:#0009}
@@ -104,7 +106,7 @@ th{color:var(--mute);font-weight:400}
     <div class="body" id="cBody"></div>
   </section>
   <div class="actions" id="actions"></div>
-  <div class="sub"><button id="undo" disabled>Rückgängig</button><span id="dirLabel"></span></div>
+  <div class="sub"><button id="back" aria-label="Vorige Karte" disabled>‹ Zurück</button><span id="dirLabel"></span><button id="fwd" aria-label="Nächste Karte">Vor ›</button></div>
 </main>
 
 <dialog id="setDlg"><div class="sheet">
@@ -113,6 +115,9 @@ th{color:var(--mute);font-weight:400}
   <div class="seg" id="setDir"></div>
   <h3>Neue Karten pro Tag</h3>
   <div class="seg" id="setNew"></div>
+  <h3>Blättern</h3>
+  <div class="seg" id="setSwipe"></div>
+  <div class="small">Frühere Karten erscheinen aufgedeckt und lassen sich neu bewerten. „Vor“ an der letzten Karte holt eine neue.</div>
   <h3>Stimme (amerikanisches Englisch)</h3>
   <select id="setVoice"></select>
   <div class="seg" id="setRate"></div>
@@ -135,7 +140,7 @@ th{color:var(--mute);font-weight:400}
 <dialog id="statDlg"><div class="sheet">
   <h2>Lernstand <button class="icon" style="background:var(--chip);color:var(--ink)" data-close>✕</button></h2>
   <div id="statBody"></div>
-  <div class="small">Box 1 wird täglich abgefragt, Box 2 nach 1 Tag, Box 3 nach 3, Box 4 nach 7 und Box 5 nach 16 Tagen. Ein Fehler schickt die Karte zurück in Box 1.</div>
+  <div class="small">Box 1 wird täglich abgefragt, Box 2 nach 1 Tag, Box 3 nach 3, Box 4 nach 7 und Box 5 nach 16 Tagen. Ein Fehler schickt die Karte zurück in Box 1. Über „‹ Zurück“ kannst du eine Bewertung korrigieren.</div>
 </div></dialog>
 <div id="toast"></div>
 
@@ -144,7 +149,7 @@ const DATA = {"v":1,"ch":["Redewendungen","Phrasal Verbs","False Friends","IT un
 (() => {
 'use strict';
 const $ = id => document.getElementById(id);
-const VERSION = '1.1';
+const VERSION = '1.2';
 const NS = 'en-trainer:';
 const st = {
   get(k, d) { try { const v = localStorage.getItem(NS + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -152,11 +157,13 @@ const st = {
 };
 const CH = DATA.ch, CARDS = DATA.cards;
 const INTERVAL = [0, 0, 1, 3, 7, 16];          // Tage bis zur nächsten Abfrage je Box
-const DEFAULTS = { dir: 'en', newPerDay: 15, voice: '', rate: 0.95, auto: true, chap: -1 };
+const DEFAULTS = { dir: 'en', newPerDay: 15, voice: '', rate: 0.95, auto: true, chap: -1, swipeLeftBack: true };
 let S = Object.assign({}, DEFAULTS, st.get('settings', {}));
 let P = st.get('progress', {});                 // key -> {b: Box 1–5, d: fällig ab Tag}
 let T = st.get('today', null);
-let cur = null, revealed = false, recent = [], undoStack = [];
+let cur = null, curDir = 'en', revealed = false;
+let hist = [], hpos = -1;            // Verlauf: {c, d, before, rated}
+const recentIds = () => hist.slice(-4).map(e => e.c.i);
 
 const dayNum = (t = Date.now()) => { const d = new Date(t); return Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5); };
 const today = () => dayNum();
@@ -175,11 +182,11 @@ function counts() {
   return { due, fresh, newLeft: Math.max(0, allowance() - T.nw) };
 }
 function pick() {
-  const td = today(); let best = null, bestScore = Infinity; const fresh = [];
+  const td = today(), recent = recentIds(); let best = null, bestScore = Infinity; const fresh = [];
   for (const c of CARDS) {
     if (!inChap(c)) continue;
     const d = dirFor(c), p = P[keyOf(c, d)];
-    if (!p) { fresh.push(c); continue; }
+    if (!p) { if (!recent.includes(c.i)) fresh.push(c); continue; }
     if (p.d > td) continue;
     if (recent.includes(c.i)) continue;
     const score = p.b * 10 + Math.random() * 9;  // niedrige Box zuerst, sonst zufällig
@@ -201,24 +208,35 @@ function renderStatus() {
 function boxesHtml(b) { let h = ''; for (let i = 1; i <= 5; i++) h += `<i class="${i <= b ? 'on' : ''}"></i>`; return h; }
 const sayBtn = (what, label) => `<button class="say" data-say="${what}" aria-label="${label}">🔊</button>`;
 
-function show(forced) {
-  dayCheck(); revealed = false;
-  cur = forced || pick();
-  renderStatus();
-  if (!cur) return showDone();
-  const d = dirFor(cur), p = P[keyOf(cur, d)];
-  $('cLabel').textContent = CH[cur.c] + (p ? '' : ' · neu');
+function next() {
+  dayCheck();
+  const c = pick();
+  if (!c) { cur = null; renderStatus(); updateNav(); return showDone(); }
+  hist.push({ c, d: dirFor(c), before: undefined, rated: null });
+  if (hist.length > 60) hist.shift();
+  hpos = hist.length - 1;
+  render(false);
+  if (curDir === 'en' && S.auto) speak(cur.en);
+}
+function render(rev) {
+  dayCheck();
+  const e = hist[hpos]; cur = e.c; curDir = e.d; revealed = rev;
+  renderStatus(); updateNav();
+  const d = e.d, p = P[keyOf(cur, d)];
+  $('cLabel').innerHTML = esc(CH[cur.c] + (e.rated === null && !p ? ' · neu' : '')) + (e.rated === null ? '' : e.rated ? ' · <span class="tag ok">✓ gewusst</span>' : ' · <span class="tag bad">✗ nicht gewusst</span>');
   $('cBoxes').innerHTML = boxesHtml(p ? p.b : 0);
   const en = `<div class="row"><div><div class="${d === 'en' ? 'front' : 'back'}">${esc(cur.en)}</div><div class="ipa">/${esc(cur.ipa)}/</div></div>${sayBtn('en', 'Vorlesen')}</div>`;
   const de = `<div class="${d === 'de' ? 'front' : 'back'}">${esc(cur.de)}</div>`;
   const ex = `<div class="row"><div class="ex">${esc(cur.ex)}</div>${sayBtn('ex', 'Beispiel vorlesen')}</div>`;
   const note = cur.n ? `<div class="note">${esc(cur.n)}</div>` : '';
   $('cBody').innerHTML = (d === 'en' ? en : de) +
-    `<div class="answer" id="ans" hidden>${d === 'en' ? de : en}${ex}${note}</div>` +
-    `<div class="hint" id="hint">${d === 'en' ? 'Was heißt das auf Deutsch?' : 'Wie sagt man das auf Englisch?'} Tippe auf die Karte.</div>`;
-  $('actions').innerHTML = `<button id="reveal">Aufdecken</button>`;
-  $('reveal').onclick = reveal;
-  if (d === 'en' && S.auto) speak(cur.en);
+    `<div class="answer" id="ans"${rev ? '' : ' hidden'}>${d === 'en' ? de : en}${ex}${note}</div>` +
+    (rev ? '' : `<div class="hint" id="hint">${d === 'en' ? 'Was heißt das auf Deutsch?' : 'Wie sagt man das auf Englisch?'} Tippe auf die Karte.</div>`);
+  if (rev) rateButtons(); else { $('actions').innerHTML = `<button id="reveal">Aufdecken</button>`; $('reveal').onclick = reveal; }
+}
+function rateButtons() {
+  $('actions').innerHTML = `<button id="bad">Nicht gewusst</button><button id="ok">Gewusst</button>`;
+  $('bad').onclick = () => rate(false); $('ok').onclick = () => rate(true);
 }
 function showDone() {
   $('cLabel').textContent = S.chap < 0 ? 'Alle Kapitel' : CH[S.chap]; $('cBoxes').innerHTML = '';
@@ -226,38 +244,33 @@ function showDone() {
   const more = k.fresh > 0;
   $('cBody').innerHTML = `<div class="done"><h2>Für heute erledigt 🎉</h2><div>${T.ok + T.bad ? `Du hast heute ${T.ok + T.bad} Karten geübt.` : 'In diesem Kapitel ist gerade nichts fällig.'}</div>${more ? `<div class="small">${k.fresh} Karten hier sind noch neu.</div>` : '<div class="small">Alle Karten dieses Kapitels sind schon im Kasten.</div>'}</div>`;
   $('actions').innerHTML = more ? `<button id="reveal">5 neue Karten zusätzlich</button>` : '';
-  if (more) $('reveal').onclick = () => { T.bonus = (T.bonus || 0) + 5; st.set('today', T); show(); };
+  if (more) $('reveal').onclick = () => { T.bonus = (T.bonus || 0) + 5; st.set('today', T); next(); };
 }
 function reveal() {
   if (!cur || revealed) return;
-  revealed = true; $('ans').hidden = false; $('hint').remove();
-  $('actions').innerHTML = `<button id="bad">Nicht gewusst</button><button id="ok">Gewusst</button>`;
-  $('bad').onclick = () => rate(false); $('ok').onclick = () => rate(true);
-  if (dirFor(cur) === 'de' && S.auto) speak(cur.en);
+  revealed = true; $('ans').hidden = false; const h = $('hint'); if (h) h.remove();
+  rateButtons();
+  if (curDir === 'de' && S.auto) speak(cur.en);
 }
 function rate(ok) {
-  if (!cur || !revealed) return;
-  const d = dirFor(cur), k = keyOf(cur, d), before = P[k] ? Object.assign({}, P[k]) : null;
-  undoStack.push({ k, before, T: Object.assign({}, T), id: cur.i }); if (undoStack.length > 20) undoStack.shift();
-  if (!before) T.nw++;
-  const b = ok ? Math.min(5, (before ? before.b : 1) + 1) : 1;
-  P[k] = { b, d: today() + (ok ? (before && before.b === 5 ? 30 : INTERVAL[b]) : 0) };
-  ok ? T.ok++ : T.bad++;
+  if (!cur || !revealed || hpos < 0) return;
+  dayCheck();
+  const e = hist[hpos], k = keyOf(e.c, e.d);
+  if (e.rated === null) { e.before = P[k] ? Object.assign({}, P[k]) : null; if (!e.before) T.nw++; }
+  else if (e.rated) T.ok = Math.max(0, T.ok - 1); else T.bad = Math.max(0, T.bad - 1);   // Neubewertung ersetzt die alte
+  const b = ok ? Math.min(5, (e.before ? e.before.b : 1) + 1) : 1;
+  P[k] = { b, d: today() + (ok ? (e.before && e.before.b === 5 ? 30 : INTERVAL[b]) : 0) };
+  e.rated = ok; ok ? T.ok++ : T.bad++;
   st.set('progress', P); st.set('today', T);
-  recent.push(cur.i); if (recent.length > 3) recent.shift();
-  $('undo').disabled = false;
   askPersist();
-  show();
+  goFwd();
 }
-function undo() {
-  const u = undoStack.pop(); if (!u) return;
-  if (u.before) P[u.k] = u.before; else delete P[u.k];
-  T = u.T; st.set('progress', P); st.set('today', T);
-  recent = recent.filter(x => x !== u.id);
-  const c = CARDS.find(x => x.i === u.id);
-  $('undo').disabled = !undoStack.length;
-  show(c || undefined);   // dieselbe Karte erneut zeigen
+function goBack() { if (hpos <= 0) return; hpos--; render(true); }
+function goFwd() {
+  if (hpos < hist.length - 1) { hpos++; const e = hist[hpos]; render(hpos < hist.length - 1 || e.rated !== null); if (!revealed && curDir === 'en' && S.auto) speak(cur.en); }
+  else next();
 }
+function updateNav() { $('back').disabled = hpos <= 0; }
 
 /* ---------- Sprachausgabe ---------- */
 const synth = window.speechSynthesis;
@@ -305,8 +318,9 @@ function seg(el, opts, key, after) {
   };
 }
 function buildSettings() {
-  seg($('setDir'), [['en', 'Englisch → Deutsch'], ['de', 'Deutsch → Englisch'], ['mix', 'Gemischt']], 'dir', () => { recent = []; show(); });
-  seg($('setNew'), [[5, '5'], [10, '10'], [15, '15'], [20, '20'], [30, '30'], [50, '50']], 'newPerDay', () => show());
+  seg($('setDir'), [['en', 'Englisch → Deutsch'], ['de', 'Deutsch → Englisch'], ['mix', 'Gemischt']], 'dir', () => next());
+  seg($('setSwipe'), [[true, 'Nach links wischen = zurück'], [false, 'Nach rechts wischen = zurück']], 'swipeLeftBack');
+  seg($('setNew'), [[5, '5'], [10, '10'], [15, '15'], [20, '20'], [30, '30'], [50, '50']], 'newPerDay', () => { if (!cur) next(); else renderStatus(); });
   seg($('setRate'), [[0.8, 'Langsam'], [0.95, 'Normal'], [1.1, 'Schnell']], 'rate');
   seg($('setAuto'), [[true, 'Automatisch vorlesen'], [false, 'Nur auf Tippen']], 'auto');
   $('setVoice').onchange = e => { S.voice = e.target.value; saveSettings(); speak('Let’s get the ball rolling.'); };
@@ -349,7 +363,7 @@ function load(text) {
     for (const [k, v] of Object.entries(o.progress)) if (v && v.b >= 1 && v.b <= 5 && Number.isFinite(v.d)) np[k] = { b: v.b | 0, d: v.d | 0 };
     P = np; st.set('progress', P);
     if (o.settings) { S = Object.assign({}, DEFAULTS, o.settings); saveSettings(); buildSettings(); }
-    toast(`Lernstand geladen: ${Object.keys(P).length} Einträge.`); undoStack = []; $('undo').disabled = true; fillChap(); show(); updateInfo();
+    toast(`Lernstand geladen: ${Object.keys(P).length} Einträge.`); hist = []; hpos = -1; fillChap(); next(); updateInfo();
   } catch (e) { toast('Das ist kein gültiger Lernstand dieser App.'); }
 }
 $('exp').onclick = async () => {
@@ -370,8 +384,8 @@ $('paste').onclick = () => {
 let armed = 0;
 $('reset').onclick = () => {
   if (Date.now() - armed > 4000) { armed = Date.now(); $('reset').textContent = 'Wirklich alles löschen? Nochmal tippen'; setTimeout(() => $('reset').textContent = 'Lernstand zurücksetzen', 4000); return; }
-  P = {}; T = null; dayCheck(); st.set('progress', P); undoStack = []; $('undo').disabled = true;
-  $('reset').textContent = 'Lernstand zurücksetzen'; toast('Lernstand gelöscht.'); show(); updateInfo();
+  P = {}; T = null; dayCheck(); st.set('progress', P); hist = []; hpos = -1;
+  $('reset').textContent = 'Lernstand zurücksetzen'; toast('Lernstand gelöscht.'); next(); updateInfo();
 };
 
 /* ---------- Kapitel, Dialoge, Bedienung ---------- */
@@ -380,29 +394,40 @@ function fillChap() {
   $('chap').innerHTML = `<option value="-1">Alle Kapitel (${CARDS.length})</option>` + CH.map((c, i) => `<option value="${i}">${esc(c)} (${n[i]})</option>`).join('');
   $('chap').value = String(S.chap);
 }
-$('chap').onchange = e => { S.chap = Number(e.target.value); saveSettings(); recent = []; show(); };
+$('chap').onchange = e => { S.chap = Number(e.target.value); saveSettings(); next(); };
 $('setBtn').onclick = () => { loadVoices(); updateInfo(); $('setDlg').showModal(); };
 $('statsBtn').onclick = () => { renderStats(); $('statDlg').showModal(); };
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
 document.querySelectorAll('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
-$('undo').onclick = undo;
+$('back').onclick = goBack; $('fwd').onclick = goFwd;
+let tx = null, ty = 0, swiped = 0;
+$('card').addEventListener('touchstart', e => { const t = e.changedTouches[0]; tx = t.clientX; ty = t.clientY; }, { passive: true });
+$('card').addEventListener('touchend', e => {
+  if (tx === null) return; const t = e.changedTouches[0], dx = t.clientX - tx, dy = t.clientY - ty; tx = null;
+  if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+  swiped = Date.now();
+  ((dx < 0) === S.swipeLeftBack) ? goBack() : goFwd();
+}, { passive: true });
 $('card').addEventListener('click', e => {
   const s = e.target.closest('[data-say]');
   if (s) { e.stopPropagation(); speak(s.dataset.say === 'ex' ? cur.ex : cur.en); return; }
+  if (Date.now() - swiped < 400) return;
   if (cur && !revealed) reveal();
 });
 document.addEventListener('keydown', e => {
   if (document.querySelector('dialog[open]') || e.target.matches('textarea,select,input')) return;
   if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (!revealed) reveal(); }
-  else if (revealed && (e.key === '1' || e.key === 'ArrowLeft')) rate(false);
-  else if (revealed && (e.key === '2' || e.key === 'ArrowRight')) rate(true);
+  else if (revealed && e.key === '1') rate(false);
+  else if (revealed && e.key === '2') rate(true);
+  else if (e.key === 'ArrowLeft') goBack();
+  else if (e.key === 'ArrowRight') goFwd();
   else if (e.key === 'v' && cur) speak(cur.en);
 });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && T && T.d !== today()) show(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && T && T.d !== today()) next(); });
 
 if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window.self) navigator.serviceWorker.register('sw.js').catch(() => {});
 
-dayCheck(); fillChap(); buildSettings(); show();
+dayCheck(); fillChap(); buildSettings(); next();
 })();
 </script>
 </body>
